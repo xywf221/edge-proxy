@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 `github.com/xywf221/edge-proxy`：Go 库（包名 `edgeproxy`），把普通 HTTP(S) 请求通过边缘函数反代的 `/any/<目标URL>` 路由发出，供其他 Go 项目复用。核心需求之一是**自定义边缘 IP 拨号**（优选 IP）：URL 的 Host 永远是代理域名，只有底层 dial 指向指定 IP，因此 Host 头、TLS SNI 和证书校验都自动正确。
 
-无第三方依赖、无构建产物。生产代码是 `edgeproxy.go`，测试是 `edgeproxy_test.go`。
+无第三方依赖、无构建产物。生产代码是 `edgeproxy.go`，测试是 `edgeproxy_test.go`；`cmd/edge-proxy-server` 是基于本库的本地 HTTP 代理命令行工具。
 
 ## 常用命令
 
@@ -14,6 +14,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 go test ./...
 go vet ./...
 gofmt -l .            # 应无输出
+
+# 本地 HTTP 代理
+go run ./cmd/edge-proxy-server -listen 127.0.0.1:8080 -proxy 'edge://proxy.esa.proce.top?scheme=http'
+go build ./...
 ```
 
 ## 架构
@@ -38,6 +42,13 @@ gofmt -l .            # 应无输出
   - `http.Transport` 的连接池按 URL 主机（代理域名）缓存连接，所以一条连接会粘在拨通的 IP 上。
 - 便捷函数：`NewClient`、`(*Transport).Client()`、`(*Transport).CloseIdleConnections()`。`Transport` 创建后只读，可并发 `RoundTrip`（内部 `http.Transport` 线程安全）；零值/`nil` Transport 的 `RoundTrip` 返回错误、`CloseIdleConnections` 是 no-op，不 panic。
 - 设计边界：ESA `/any/` 是应用层 HTTP 反代，不是 TCP 隧道（无 CONNECT/SOCKS5），所以无法做成 `http.Transport.Dial`/`Proxy` 那种透明代理；接入层必须是 `RoundTripper`。
+
+## cmd/edge-proxy-server
+
+- `main.go`：flags `-listen`（默认 `127.0.0.1:8080`）、`-proxy`（默认 `edge://proxy.esa.proce.top`）、`-insecure`（跳过边缘 TLS 校验）、`-v`（请求日志）；用 `edgeproxy.New` 建 `RoundTripper`，`newProxyHandler` 包成 `http.Handler`；`signal.NotifyContext` 优雅关闭，`ReadHeaderTimeout` 10s，不设 Read/WriteTimeout 以支持流式。
+- 只支持明文 HTTP 代理请求（绝对 URI 形式）；`CONNECT` 直接返回 501（边缘 `/any/` 是应用层反代不是 TCP 隧道，无法承载端到端 TLS 隧道）；origin-form 的 `/`、`/healthz` 返回本地提示/健康检查，其余 400。
+- `forward`：克隆请求，清空 `RequestURI`/`TransferEncoding`/`Trailer`、`Close=false`，移除 hop-by-hop 头（`Connection` 列出的 token + `Proxy-Connection`、`Keep-Alive`、`Proxy-Authenticate`、`Proxy-Authorization`、`TE`、`Trailer`、`Transfer-Encoding`、`Upgrade`）；响应头同样过滤；响应体用 `io.Copy(flushWriter)` 流式写回并逐块 `http.ResponseController.Flush()`。
+- 不要改成 `httputil.ReverseProxy` 或缓冲响应体；不要尝试把 CONNECT 原始字节透传给边缘（`/any/` 不支持）。客户端断开（`r.Context().Err() != nil`）时不要写 502。
 
 ## 关键不变量
 

@@ -7,3 +7,5 @@ coverage.html
 # 本地二进制
 /edge-proxy.exe
 /edge-proxy
+/edge-proxy-server.exe
+/edge-proxy-server

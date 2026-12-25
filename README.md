@@ -90,6 +90,41 @@ SOCKS5 是 TCP 隧道，HTTP 代理的 CONNECT 也是隧道，所以可以直接
 
 如果只是想换拨号实现（比如沿用现有 dialer），可以用 `WithDialer` / `WithDialContext` 注入，而 Host 改写仍由本库完成。
 
+## edge-proxy-server（本地 HTTP 代理）
+
+仓库自带一个本地 HTTP 正向代理，内部用本库把请求转发到边缘 `/any/`：
+
+```bash
+# 直接运行（默认监听 127.0.0.1:8080，代理串默认 edge://proxy.esa.proce.top）
+go run ./cmd/edge-proxy-server \
+  -listen 127.0.0.1:8080 \
+  -proxy 'edge://proxy.esa.proce.top?ip=163.181.78.165&scheme=http'
+
+# 编译
+go build -o edge-proxy-server ./cmd/edge-proxy-server
+```
+
+客户端把本机地址当 HTTP 代理用（仅明文 `http://` 目标）：
+
+```bash
+curl -x http://127.0.0.1:8080 http://example.com/
+# 或 HTTP_PROXY=http://127.0.0.1:8080 ...
+```
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `-listen` | `127.0.0.1:8080` | 本地监听地址 |
+| `-proxy` | `edge://proxy.esa.proce.top` | 传给 `edgeproxy.New` 的 `edge://` 代理串 |
+| `-insecure` | `false` | 跳过到边缘的 TLS 证书校验 |
+| `-v` | `false` | 打印每个转发请求的日志 |
+
+限制说明：
+
+- **不支持 `CONNECT`**（返回 501）：边缘 `/any/` 是应用层 HTTP 反代，不是 TCP 隧道，无法给客户端提供端到端 TLS 隧道，因此标准客户端通过 `HTTP(S)_PROXY` 访问 `https://` 目标会失败；HTTPS 目标请直接在 Go 代码中使用本库的 `RoundTripper`。
+- 只接受绝对 URI 形式的代理请求（`GET http://host/path HTTP/1.1`）；`GET /healthz` 返回 `ok`，`GET /` 返回用法提示，其他 origin-form 请求返回 400。
+- 请求/响应头会过滤 hop-by-hop 头；响应体流式转发并逐块 flush，不整包缓冲；不设读写超时以支持长时间流式响应。
+- 收到 `SIGINT` / `SIGTERM` 时优雅关闭（10s 超时）。
+
 ## 选项
 
 | 选项 | 默认值 | 说明 |
@@ -124,4 +159,4 @@ SOCKS5 是 TCP 隧道，HTTP 代理的 CONNECT 也是隧道，所以可以直接
 go test ./...
 ```
 
-单测用 `httptest` 起假的边缘服务并把 IP 指向它，覆盖代理串解析、URL 改写与编码保留、Host/SNI、IPv4/IPv6 端点解析、多 IP 回退、自定义前缀、自定义 dialer/dial 函数、流式响应、客户端重定向和并发安全。
+单测用 `httptest` 起假的边缘服务并把 IP 指向它，覆盖代理串解析、URL 改写与编码保留、Host/SNI、IPv4/IPv6 端点解析、多 IP 回退、自定义前缀、自定义 dialer/dial 函数、流式响应、客户端重定向和并发安全；`cmd/edge-proxy-server` 另有端到端测试覆盖 HTTP 转发、头过滤、流式响应、CONNECT 拒绝和本地端点。
