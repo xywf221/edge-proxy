@@ -1,6 +1,6 @@
 # edge-proxy
 
-> Go 客户端库（import path `github.com/xywf221/edge-proxy`，package `edgeproxy`），通过边缘函数 `/any/<完整目标URL>` 路由转发 HTTP(S) 请求。核心特性：自定义边缘 IP 拨号（优选 IP）、Host/SNI 保持代理域名、请求/响应双向流式转发。仅依赖 Go 标准库（go 1.24）。本文件是给 LLM/代码助手用的精简参考；面向人类的说明见 `README.md`，开发约束见 `CLAUDE.md`。
+> Go 客户端库（import path `github.com/xywf221/edge-proxy`，package `edgeproxy`），通过边缘函数 `/any/<完整目标URL>` 路由转发 HTTP(S) 请求。核心特性：自定义单个边缘 IP 拨号（优选 IP）、Host/SNI 保持代理域名、请求/响应双向流式转发。仅依赖 Go 标准库（go 1.24）。本文件是给 LLM/代码助手用的精简参考；面向人类的说明见 `README.md`，开发约束见 `CLAUDE.md`。
 
 ## 一句话心智模型
 
@@ -56,15 +56,15 @@ edge://<edge-host-or-ip>[:port][/<prefix>][?host=...&ip=...&prefix=...&scheme=..
 | URL host | 代理域名（走 DNS）或边缘 IP。是 IP 时通常要配 `host=` 指定 Host/SNI 域名 |
 | URL path | 代理路径前缀，默认 `/any/`；`/` 表示直接用完整 URL 形式；编码保留 |
 | `host=` | 覆盖 Host 头与 TLS SNI 的域名（可带端口），例如 URL host 是 IP 时用 |
-| `ip=` | 追加边缘端点（IP 或 host，可选 `:port`）；可重复或用逗号分隔，按顺序拨号回退 |
+| `ip=` | 钉住单个边缘端点（IP 或 host，可选 `:port`）；只能出现一次，不支持逗号分隔或多个 IP |
 | `prefix=` | 覆盖路径前缀，自动补首尾 `/` |
 | `scheme=` | 连边缘的协议：`http` 或 `https`（**默认 `https`**），大小写不敏感；Option `WithScheme` 可覆盖 |
 
-严格校验：未知参数、非 `ip` 参数重复出现、空值、空 `ip` 项、非法 query 转义、fragment、userinfo、非法 host/port/IP、带 `?#`/空白/控制字符的前缀，全部报错。
+严格校验：未知参数、重复参数（包括 `ip`）、空值、逗号分隔的 `ip`、非法 query 转义、fragment、userinfo、非法 host/port/IP、带 `?#`/空白/控制字符的前缀，全部报错。**只支持一个边缘端点**：URL authority 已作为端点（与 `host=` 不同）时再写 `ip=` 会报错。
 
 等价关系：
 
-- URL authority 主机与 Host 域名不同（典型 `edge://IP?host=proxy.example.com`）时，authority 主机作为第一个边缘 endpoint；`ip=` 追加在它后面。
+- URL authority 主机与 Host 域名不同（典型 `edge://IP?host=proxy.example.com`）时，authority 主机就是唯一的边缘 endpoint，不能再配 `ip=`。
 - `edge://proxy.example.com?ip=1.2.3.4`：Host/SNI = `proxy.example.com`，拨号只走 `1.2.3.4`。
 - `edge://1.2.3.4?host=proxy.example.com`：Host/SNI = `proxy.example.com`，拨号走 `1.2.3.4`。
 - `edge://1.2.3.4`（无 `host=`）：Host/SNI 也变成 `1.2.3.4`，通常不是想要的结果。
@@ -74,7 +74,7 @@ edge://<edge-host-or-ip>[:port][/<prefix>][?host=...&ip=...&prefix=...&scheme=..
 ```
 edge://proxy.esa.proce.top
 edge://proxy.esa.proce.top?ip=163.181.78.165
-edge://proxy.esa.proce.top?ip=163.181.78.165,163.181.78.166:443
+edge://proxy.esa.proce.top?ip=163.181.78.165:443
 edge://163.181.78.165/any?host=proxy.esa.proce.top&scheme=http
 edge://proxy.esa.proce.top/custom/any
 ```
@@ -100,7 +100,7 @@ func (t *Transport) CloseIdleConnections()
 
 func WithScheme(scheme string) Option
 func WithPort(port int) Option
-func WithIPs(ips ...string) Option
+func WithIP(ip string) Option
 func WithPrefix(prefix string) Option
 func WithConnectTimeout(d time.Duration) Option
 func WithDialer(d *net.Dialer) Option
@@ -114,12 +114,12 @@ func WithTLSConfig(cfg *tls.Config) Option
 | Option | 默认 | 行为 |
 |---|---|---|
 | `WithScheme("http"\|"https")` | `spec` 的 `scheme=`，未写时 `"https"` | 覆盖连边缘协议；`https` 时 URL 主机名用于 SNI 和证书校验 |
-| `WithPort(port)` | 协议默认端口 | 设置边缘端口；**若 spec 已含端口（URL authority 或 `host=` 带端口）会报错**；合法范围 1–65535 |
-| `WithIPs(ips...)` | 无（走 DNS） | 追加边缘端点；每次调用追加，不覆盖；条目为 `IP`/`host`/`IP:port`/`[IPv6]:port`；按顺序尝试，仅 TCP 拨号失败才试下一个 |
+| `WithPort(port)` | 协议默认端口 | 设置边缘端口；**若 spec 已含端口（URL authority、`host=` 或 `ip=` 端点带端口）或 `WithIP` 自带端口会报错**（与调用顺序无关）；合法范围 1–65535 |
+| `WithIP(ip)` | 无（走 DNS） | 钉住单个边缘端点；条目为 `IP`/`host`/`IP:port`/`[IPv6]:port`；**spec 已指定端点或重复调用会报错**；不追加、不回退，多个 IP 由调用方自己组池 |
 | `WithPrefix(prefix)` | `"/any/"` | 覆盖前缀；自动补首尾 `/`；`"/"` 合法；空白/控制字符/`?#` 报错 |
 | `WithConnectTimeout(d)` | `5s` | 单次 TCP 连接超时；设置到当前 `t.dialer.Timeout` |
 | `WithDialer(d *net.Dialer)` | 5s 超时、30s keepalive 的内置 dialer | 替换底层 dialer（复制一份，不修改调用方对象）；之后 `WithConnectTimeout` 可继续改副本超时；在它之前设置的 `WithConnectTimeout` 会被替换 |
-| `WithDialContext(fn)` | 无 | 完全替换拨号函数；收到最终端点地址（有 IP 时是 `IP:port`，无 IP 时是代理主机地址）。设置后 `WithDialer`/`WithConnectTimeout` 不再起作用，`WithIPs` 的多端点重试逻辑仍会调用 `fn` |
+| `WithDialContext(fn)` | 无 | 完全替换拨号函数；收到最终端点地址（有 IP 时是 `IP:port`，无 IP 时是代理主机地址）。设置后 `WithDialer`/`WithConnectTimeout` 不再起作用 |
 | `WithResponseHeaderTimeout(d)` | `0`（不限） | 等待边缘响应头的超时 |
 | `WithTLSConfig(cfg)` | 默认校验 | 自定义 TLS 配置（`New` 会 Clone）；`ServerName` 为空时仍按代理域名自动设置 |
 
@@ -138,12 +138,18 @@ Option 按传入顺序应用；后应用的同类覆盖先应用的。`nil` Opti
 
 ## 拨号语义
 
-- 无 endpoints：`dialOne(ctx, network, addr)` 走默认 dialer（DNS 或 IP 字面量）或 `WithDialContext` 注入的函数。
-- 有 endpoints：忽略 `addr` 的 host，按顺序对每个 endpoint 生成 `net.JoinHostPort(ep.host, port)`：
+- 无 endpoint（未指定 `ip=`/`WithIP`，且 URL authority 与 Host 域名相同）：`dialOne(ctx, network, addr)` 走默认 dialer（DNS 或 IP 字面量）或 `WithDialContext` 注入的函数。
+- 有 endpoint（只能有一个）：忽略 `addr` 的 host，只拨这一个 `net.JoinHostPort(ep.host, port)`：
   - 端口取 `ep.port`；否则取 URL 运输层传入的端口（即边缘 URL 的端口）。
-  - 每个端点前检查 `ctx.Err()`；第一个连接成功即返回；全失败返回 `edgeproxy: all edge endpoints failed: ...`（`errors.Join` 汇总每个端点错误）。
-- keep-alive 连接池按边缘 URL 主机缓存，因此一条已建立的连接会“粘”在第一个成功的 endpoint 上。要换 IP：等待连接关闭、调用 `CloseIdleConnections()`，或为不同 IP 建多个 `Transport`/`Client`。
+  - 成功即返回；失败直接返回 `edgeproxy: dial <dest>: ...`，**不重试、不回退、不轮询**。
+- keep-alive 连接池按边缘 URL 主机缓存，因此一条已建立的连接会“粘”在这个唯一的 endpoint 上。要换 IP：等待连接关闭、调用 `CloseIdleConnections()`，或改用另一个指向目标 IP 的 `Transport`/`Client`。
 - Host/SNI 永远来自代理域名，绝不把优选 IP 写进 URL.Host；IP 只影响 `dialContext` 的实际拨号地址。
+- **多个边缘 IP 由调用方自己组池**：库只接受一个端点。调用方应为每个 IP 建一个 `Transport`（或 `Client`），自行实现选择、轮询、健康检查和故障切换：
+
+```go
+rt, err := edgeproxy.New("edge://proxy.example.com", edgeproxy.WithIP(ip))
+// 每个 IP 一个 rt；池策略（round-robin / 健康检查 / 切换）都在调用方。
+```
 
 ## 错误与边界
 
@@ -172,7 +178,7 @@ curl --location --resolve proxy.esa.proce.top:443:163.181.78.165 \
 ## 给代码助手的决策规则
 
 - 需要走边缘 `/any/` 发 HTTP(S) 请求：`rt, err := edgeproxy.New("edge://<host-or-ip>?host=<hostname>&scheme=http")`，然后 `&http.Client{Transport: rt}` 或 `edgeproxy.NewClient(...)`。
-- 用户要给流量选优选边缘 IP：把 IP 放 `?ip=`（按优先级顺序）或 `WithIPs(...)`；**不要**改请求 URL 的 Host。
+- 用户要给流量选优选边缘 IP：把**单个** IP 放 `?ip=` 或 `WithIP(...)`；**不要**改请求 URL 的 Host。用户有多个边缘 IP 时，明确告诉他库只支持一个端点，应该自己组池（每个 IP 一个 `Transport`/`Client`，自行轮询/健康检查/切换），不要尝试在 spec 或选项里塞多个 IP。
 - 用户想用 `HTTP_PROXY` / SOCKS5 / `http.Transport{Proxy: ...}` / `Dial: dialer.Dial`：说明这是应用层反代不走 TCP 隧道，做不到；提供 `RoundTripper` 方案。
 - 用户想把本库当本地 HTTP 代理服务（CONNECT/HTTPS）：不可行，除非额外做 TLS MITM；边缘 `/any/` 无法承载 CONNECT。
 - 用户要自定义 TLS（自签/内网边缘证书/`InsecureSkipVerify`）：`WithTLSConfig`；HTTPS 下 SNI 默认取 `host=`/代理域名。
@@ -183,7 +189,7 @@ curl --location --resolve proxy.esa.proce.top:443:163.181.78.165 \
 ## 文件地图
 
 - `edgeproxy.go`：库全部实现、Option、代理串解析、测试用假边缘依赖的拨号逻辑。
-- `edgeproxy_test.go`：离线单测（`httptest` 假边缘 + `WithIPs` 指向本地），覆盖代理串/严格校验、URL 改写编码、Host/SNI、多 IP 回退、流式响应、重定向、并发、零值与异常路径。
+- `edgeproxy_test.go`：离线单测（`httptest` 假边缘 + `WithIP` 指向本地），覆盖代理串/严格校验、URL 改写编码、Host/SNI、单 IP 拨号与失败、流式响应、重定向、并发、零值与异常路径。
 - `README.md`：面向用户的完整说明与选项表。
 - `CLAUDE.md`：开发约束、架构、不变量与相关项目。
 - `llms.txt`：本文件。

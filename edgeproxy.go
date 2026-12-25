@@ -9,8 +9,10 @@
 //	rt, err := edgeproxy.New("edge://proxy.esa.proce.top?ip=163.181.78.165")
 //	client := &http.Client{Transport: rt}
 //
-// Pinning connections to chosen edge IPs (优选 IP) is done with the `ip`
-// query parameter or WithIPs, without changing the proxy hostname.
+// Pinning connections to a chosen edge IP (优选 IP) is done with the `ip`
+// query parameter or WithIP, without changing the proxy hostname. Only one
+// edge endpoint is supported; callers that want to pool multiple edge IPs
+// should build their own pool of Transports.
 //
 // Note that the edge /any/ endpoint is an application-level HTTP reverse
 // proxy, not a TCP tunnel (CONNECT/SOCKS5), so it cannot be plugged into
@@ -41,7 +43,7 @@ type endpoint struct {
 // Option configures a Transport created by New.
 type Option func(*Transport) error
 
-// DialContextFunc dials a TCP connection for a single edge attempt.
+// DialContextFunc dials a TCP connection to the edge.
 type DialContextFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // Transport implements http.RoundTripper through an edge /any/ proxy.
@@ -53,7 +55,7 @@ type Transport struct {
 	hostHeader string
 	scheme     string
 	prefix     string
-	endpoints  []endpoint
+	endpoint   *endpoint
 	base       url.URL
 
 	dialer                *net.Dialer
@@ -68,19 +70,21 @@ type Transport struct {
 // A proxy spec is a single URL string with the edge:// scheme:
 //
 //	edge://proxy.esa.proce.top                                       // proxy host via DNS, HTTPS
-//	edge://proxy.esa.proce.top?ip=163.181.78.165                    // proxy host, pinned edge IP(s)
+//	edge://proxy.esa.proce.top?ip=163.181.78.165                    // proxy host, pinned edge IP
 //	edge://163.181.78.165/any?host=proxy.esa.proce.top&scheme=http  // edge IP, HTTP to edge
 //	edge://proxy.esa.proce.top/custom/any                           // custom path prefix
 //
 // Supported query parameters: host overrides the Host header/SNI hostname
-// (useful when the URL host is an edge IP), ip adds pinned edge endpoints
-// (repeatable or comma-separated), prefix overrides the proxy path prefix,
-// and scheme sets the scheme used to connect to the edge: "https" (the
-// default) or "http". A URL path other than "/" is also used as the prefix.
-// Unknown, duplicate, empty, or malformed parameters are rejected.
+// (useful when the URL host is an edge IP), ip pins a single edge endpoint
+// (IP or host, optional :port), prefix overrides the proxy path prefix, and
+// scheme sets the scheme used to connect to the edge: "https" (the default)
+// or "http". A URL path other than "/" is also used as the prefix. Unknown,
+// duplicate, empty, or malformed parameters are rejected, and at most one
+// edge endpoint may be specified (URL authority override or ip=).
 //
 // New requires the edge:// scheme; legacy/bare host formats are rejected.
-// WithScheme overrides the scheme, and WithIPs appends more edge IPs.
+// WithScheme overrides the scheme, and WithIP pins an edge endpoint when the
+// spec does not already include one.
 func New(raw string, opts ...Option) (*Transport, error) {
 	spec, err := parseProxySpec(raw)
 	if err != nil {
@@ -93,7 +97,7 @@ func New(raw string, opts ...Option) (*Transport, error) {
 		portInSpec: spec.hasPort,
 		scheme:     spec.scheme,
 		prefix:     spec.prefix,
-		endpoints:  spec.endpoints,
+		endpoint:   spec.endpoint,
 		dialer: &net.Dialer{
 			Timeout:   5 * time.Second,
 			KeepAlive: 30 * time.Second,
@@ -185,12 +189,12 @@ func WithScheme(scheme string) Option {
 }
 
 // WithPort sets the port used to connect to the edge. It cannot be combined
-// with a proxy spec that already contains a port (in the URL authority or
-// the host parameter).
+// with a proxy spec that already contains a port (in the URL authority, the
+// host parameter, or the ip endpoint) or with an endpoint that has a port.
 func WithPort(port int) Option {
 	return func(t *Transport) error {
-		if t.portInSpec {
-			return errors.New("edgeproxy: WithPort cannot be used when the proxy spec already includes a port")
+		if t.portInSpec || (t.endpoint != nil && t.endpoint.port != "") {
+			return errors.New("edgeproxy: WithPort cannot be used when a port is already specified")
 		}
 		if port < 1 || port > 65535 {
 			return fmt.Errorf("edgeproxy: invalid port %d", port)
@@ -200,22 +204,30 @@ func WithPort(port int) Option {
 	}
 }
 
-// WithIPs appends custom edge endpoints, tried in the given order on every
-// new connection until one succeeds. Each entry is an IP or host with an
-// optional port: "163.181.78.165", "163.181.78.165:80",
+// WithIP pins connections to a single edge endpoint: an IP or host with an
+// optional port, e.g. "163.181.78.165", "163.181.78.165:80",
 // "2001:db8::1" or "[2001:db8::1]:443". When no port is given the port from
-// the edge URL is used. Calling WithIPs multiple times keeps appending.
+// the edge URL is used.
 //
-// Without WithIPs, the proxy host is resolved with normal DNS.
-func WithIPs(ips ...string) Option {
+// WithIP errors if the proxy spec already specifies an edge endpoint (URL
+// authority different from the Host hostname, or ip=) or if another WithIP
+// was already applied. Multiple edge IPs are intentionally not supported;
+// build a pool of Transports on the caller side.
+//
+// Without WithIP or a spec endpoint, the proxy host is resolved with normal DNS.
+func WithIP(ip string) Option {
 	return func(t *Transport) error {
-		for _, raw := range ips {
-			ep, err := parseEndpoint(raw)
-			if err != nil {
-				return err
-			}
-			t.endpoints = append(t.endpoints, ep)
+		if t.endpoint != nil {
+			return errors.New("edgeproxy: WithIP cannot be used when an edge endpoint is already specified")
 		}
+		ep, err := parseEndpoint(ip)
+		if err != nil {
+			return err
+		}
+		if ep.port != "" && t.port != "" {
+			return errors.New("edgeproxy: WithIP with a port cannot be combined with another edge port")
+		}
+		t.endpoint = &ep
 		return nil
 	}
 }
@@ -257,9 +269,9 @@ func WithDialer(d *net.Dialer) Option {
 	}
 }
 
-// WithDialContext replaces the dial function used for each edge attempt. It
-// receives the final endpoint address, e.g. "163.181.78.165:80" when IPs are
-// pinned, or the proxy host address otherwise. WithConnectTimeout and
+// WithDialContext replaces the dial function used to connect to the edge. It
+// receives the final endpoint address, e.g. "163.181.78.165:80" when an edge
+// IP is pinned, or the proxy host address otherwise. WithConnectTimeout and
 // WithDialer do not apply once a dial function is set.
 func WithDialContext(fn DialContextFunc) Option {
 	return func(t *Transport) error {
@@ -334,7 +346,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (t *Transport) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	if len(t.endpoints) == 0 {
+	if t.endpoint == nil {
 		return t.dialOne(ctx, network, addr)
 	}
 
@@ -349,24 +361,16 @@ func (t *Transport) dialContext(ctx context.Context, network, addr string) (net.
 			}
 		}
 	}
-
-	var errs []error
-	for _, ep := range t.endpoints {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		p := ep.port
-		if p == "" {
-			p = port
-		}
-		dest := net.JoinHostPort(ep.host, p)
-		conn, err := t.dialOne(ctx, network, dest)
-		if err == nil {
-			return conn, nil
-		}
-		errs = append(errs, fmt.Errorf("%s: %w", dest, err))
+	p := t.endpoint.port
+	if p == "" {
+		p = port
 	}
-	return nil, fmt.Errorf("edgeproxy: all edge endpoints failed: %w", errors.Join(errs...))
+	dest := net.JoinHostPort(t.endpoint.host, p)
+	conn, err := t.dialOne(ctx, network, dest)
+	if err != nil {
+		return nil, fmt.Errorf("edgeproxy: dial %s: %w", dest, err)
+	}
+	return conn, nil
 }
 
 func (t *Transport) dialOne(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -377,16 +381,16 @@ func (t *Transport) dialOne(ctx context.Context, network, addr string) (net.Conn
 }
 
 type parsedSpec struct {
-	hostname  string
-	port      string
-	hasPort   bool
-	scheme    string
-	prefix    string
-	endpoints []endpoint
+	hostname string
+	port     string
+	hasPort  bool
+	scheme   string
+	prefix   string
+	endpoint *endpoint
 }
 
 // parseProxySpec parses an edge:// URL spec (see New). It returns the
-// Host/SNI host, path prefix and pinned edge endpoints.
+// Host/SNI host, path prefix and optional pinned edge endpoint.
 func parseProxySpec(raw string) (parsedSpec, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -417,7 +421,7 @@ func parseProxySpec(raw string) (parsedSpec, error) {
 	for key, values := range query {
 		switch key {
 		case "host", "ip", "prefix", "scheme":
-			if key != "ip" && len(values) != 1 {
+			if len(values) != 1 {
 				return parsedSpec{}, fmt.Errorf("edgeproxy: proxy spec parameter %q must appear once", key)
 			}
 		default:
@@ -486,33 +490,38 @@ func parseProxySpec(raw string) (parsedSpec, error) {
 		}
 	}
 
-	var endpoints []endpoint
 	// The URL authority is an edge endpoint override when it differs from the
 	// Host header hostname (typically an IP literal paired with ?host=).
+	var pinned *endpoint
 	if !strings.EqualFold(endpointHost, hostname) {
-		endpoints = append(endpoints, endpoint{host: endpointHost, port: endpointPort})
+		pinned = &endpoint{host: endpointHost, port: endpointPort}
 	}
-	for _, values := range query["ip"] {
-		for _, item := range strings.Split(values, ",") {
-			item = strings.TrimSpace(item)
-			if item == "" {
-				return parsedSpec{}, errors.New("edgeproxy: proxy spec parameter \"ip\" contains an empty endpoint")
-			}
-			ep, err := parseEndpoint(item)
-			if err != nil {
-				return parsedSpec{}, err
-			}
-			endpoints = append(endpoints, ep)
+	ipRaw, hasIP, err := single("ip")
+	if err != nil {
+		return parsedSpec{}, err
+	}
+	if hasIP {
+		if pinned != nil {
+			return parsedSpec{}, errors.New("edgeproxy: proxy spec specifies more than one edge endpoint (URL host and ip=)")
 		}
+		ep, err := parseEndpoint(ipRaw)
+		if err != nil {
+			return parsedSpec{}, err
+		}
+		pinned = &ep
 	}
 
+	hasPort := port != ""
+	if pinned != nil && pinned.port != "" {
+		hasPort = true
+	}
 	return parsedSpec{
-		hostname:  hostname,
-		port:      port,
-		hasPort:   port != "" || endpointPort != "",
-		scheme:    scheme,
-		prefix:    prefix,
-		endpoints: endpoints,
+		hostname: hostname,
+		port:     port,
+		hasPort:  hasPort,
+		scheme:   scheme,
+		prefix:   prefix,
+		endpoint: pinned,
 	}, nil
 }
 
@@ -544,7 +553,7 @@ func splitHost(raw string) (hostname, port string, err error) {
 	if strings.Contains(s, "://") {
 		return "", "", fmt.Errorf("host %q must be host[:port] without a scheme", raw)
 	}
-	if strings.ContainsAny(s, "/?#@%\\") ||
+	if strings.ContainsAny(s, "/?#@%\\,") ||
 		strings.IndexFunc(s, func(r rune) bool { return r <= ' ' || r == 0x7f }) >= 0 {
 		return "", "", fmt.Errorf("invalid host %q", raw)
 	}
@@ -581,7 +590,7 @@ func parseEndpoint(raw string) (endpoint, error) {
 	if s == "" {
 		return endpoint{}, errors.New("edgeproxy: edge endpoint is empty")
 	}
-	if strings.Contains(s, "://") || strings.ContainsAny(s, "/?#@%\\") {
+	if strings.Contains(s, "://") || strings.ContainsAny(s, "/?#@%\\,") {
 		return endpoint{}, fmt.Errorf("edgeproxy: invalid edge endpoint %q (want ip or host[:port])", raw)
 	}
 	h, p, err := splitHost(s)

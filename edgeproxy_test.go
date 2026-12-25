@@ -60,7 +60,7 @@ func TestRoundTripRewritesToAny(t *testing.T) {
 	defer srv.Close()
 
 	tr, err := edgeproxy.New("edge://proxy.esa.proce.top?scheme=http",
-		edgeproxy.WithIPs("127.0.0.1:"+serverPort(t, srv)),
+		edgeproxy.WithIP("127.0.0.1:"+serverPort(t, srv)),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +140,7 @@ func TestTargetURLEncoding(t *testing.T) {
 			defer srv.Close()
 
 			tr, err := edgeproxy.New("edge://proxy.test?scheme=http",
-				edgeproxy.WithIPs("127.0.0.1:"+serverPort(t, srv)),
+				edgeproxy.WithIP("127.0.0.1:"+serverPort(t, srv)),
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -159,33 +159,6 @@ func TestTargetURLEncoding(t *testing.T) {
 				t.Errorf("RequestURI = %q, want %q", gotURI, tt.want)
 			}
 		})
-	}
-}
-
-func TestCustomIPFallback(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != "edge.test" {
-			t.Errorf("Host = %q", r.Host)
-		}
-		_, _ = w.Write([]byte("ok"))
-	}))
-	defer srv.Close()
-
-	dead := closedPort(t)
-	tr, err := edgeproxy.New("edge://edge.test?scheme=http",
-		edgeproxy.WithIPs("127.0.0.1:"+dead, "127.0.0.1:"+serverPort(t, srv)),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := tr.Client()
-	resp, err := client.Get("https://example.com/")
-	if err != nil {
-		t.Fatalf("fallback dial failed: %v", err)
-	}
-	defer resp.Body.Close()
-	if body, _ := io.ReadAll(resp.Body); string(body) != "ok" {
-		t.Fatalf("body = %q", body)
 	}
 }
 
@@ -241,7 +214,7 @@ func TestHTTPSKeepsSNIAndHost(t *testing.T) {
 
 	tr, err := edgeproxy.New("edge://proxy.esa.proce.top?scheme=http",
 		edgeproxy.WithScheme("https"),
-		edgeproxy.WithIPs("127.0.0.1:"+serverPort(t, srv)),
+		edgeproxy.WithIP("127.0.0.1:"+serverPort(t, srv)),
 		edgeproxy.WithTLSConfig(&tls.Config{InsecureSkipVerify: true}),
 	)
 	if err != nil {
@@ -281,7 +254,7 @@ func TestCustomPrefix(t *testing.T) {
 	defer srv.Close()
 
 	tr, err := edgeproxy.New("edge://proxy.test?scheme=http",
-		edgeproxy.WithIPs("127.0.0.1:"+serverPort(t, srv)),
+		edgeproxy.WithIP("127.0.0.1:"+serverPort(t, srv)),
 		edgeproxy.WithPrefix("proxy/any"),
 	)
 	if err != nil {
@@ -314,7 +287,7 @@ func TestResponseStreaming(t *testing.T) {
 	defer srv.Close()
 
 	tr, err := edgeproxy.New("edge://stream.test?scheme=http",
-		edgeproxy.WithIPs("127.0.0.1:"+serverPort(t, srv)),
+		edgeproxy.WithIP("127.0.0.1:"+serverPort(t, srv)),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -369,7 +342,7 @@ func TestClientFollowsRedirectsThroughEdge(t *testing.T) {
 	defer srv.Close()
 
 	client, err := edgeproxy.NewClient("edge://proxy.test?scheme=http",
-		edgeproxy.WithIPs("127.0.0.1:"+serverPort(t, srv)),
+		edgeproxy.WithIP("127.0.0.1:"+serverPort(t, srv)),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -405,7 +378,7 @@ func TestConcurrentRequests(t *testing.T) {
 	defer srv.Close()
 
 	tr, err := edgeproxy.New("edge://proxy.test?scheme=http",
-		edgeproxy.WithIPs("127.0.0.1:"+serverPort(t, srv)),
+		edgeproxy.WithIP("127.0.0.1:"+serverPort(t, srv)),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -438,7 +411,6 @@ func TestConcurrentRequests(t *testing.T) {
 }
 
 func TestProxySpecForms(t *testing.T) {
-	dead := closedPort(t)
 	tests := []struct {
 		name     string
 		spec     func(port string) string
@@ -482,14 +454,6 @@ func TestProxySpecForms(t *testing.T) {
 			},
 			wantHost: "proxy.esa.proce.top",
 			wantURI:  "/my%20any/https://example.com/",
-		},
-		{
-			name: "multiple ips in query fallback",
-			spec: func(port string) string {
-				return "edge://proxy.esa.proce.top?ip=127.0.0.1:" + dead + ",127.0.0.1:" + port + "&scheme=http"
-			},
-			wantHost: "proxy.esa.proce.top",
-			wantURI:  "/any/https://example.com/",
 		},
 		{
 			name:     "scheme uppercase http",
@@ -636,7 +600,7 @@ func TestWithDialer(t *testing.T) {
 
 	d := &net.Dialer{Timeout: 2 * time.Second}
 	tr, err := edgeproxy.New("edge://proxy.esa.proce.top?scheme=http",
-		edgeproxy.WithIPs("127.0.0.1:"+serverPort(t, srv)),
+		edgeproxy.WithIP("127.0.0.1:"+serverPort(t, srv)),
 		edgeproxy.WithDialer(d),
 	)
 	if err != nil {
@@ -692,7 +656,7 @@ func TestRoundTripDoesNotMutateRequest(t *testing.T) {
 	defer srv.Close()
 
 	tr, err := edgeproxy.New("edge://proxy.esa.proce.top?scheme=http",
-		edgeproxy.WithIPs("127.0.0.1:"+serverPort(t, srv)),
+		edgeproxy.WithIP("127.0.0.1:"+serverPort(t, srv)),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -732,7 +696,7 @@ func TestNoAutomaticCompression(t *testing.T) {
 	defer srv.Close()
 
 	tr, err := edgeproxy.New("edge://proxy.esa.proce.top?scheme=http",
-		edgeproxy.WithIPs("127.0.0.1:"+serverPort(t, srv)),
+		edgeproxy.WithIP("127.0.0.1:"+serverPort(t, srv)),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -748,11 +712,10 @@ func TestNoAutomaticCompression(t *testing.T) {
 	}
 }
 
-func TestAllEndpointsFail(t *testing.T) {
-	dead1 := closedPort(t)
-	dead2 := closedPort(t)
+func TestIPDialFailure(t *testing.T) {
+	dead := closedPort(t)
 	tr, err := edgeproxy.New("edge://proxy.esa.proce.top?scheme=http",
-		edgeproxy.WithIPs("127.0.0.1:"+dead1, "127.0.0.1:"+dead2),
+		edgeproxy.WithIP("127.0.0.1:"+dead),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -762,7 +725,7 @@ func TestAllEndpointsFail(t *testing.T) {
 		t.Fatal("expected dial error")
 	}
 	msg := err.Error()
-	for _, want := range []string{"all edge endpoints failed", dead1, dead2} {
+	for _, want := range []string{"edgeproxy: dial", "127.0.0.1:" + dead} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("error = %q, want it to contain %q", msg, want)
 		}
@@ -845,11 +808,22 @@ func TestValidation(t *testing.T) {
 			_, err := edgeproxy.New("edge://proxy.test?scheme=http&scheme=https")
 			return err
 		}},
+		{"spec duplicate ip param", func() error {
+			_, err := edgeproxy.New("edge://proxy.test?ip=163.181.78.165&ip=163.181.78.166")
+			return err
+		}},
+		{"spec authority ip and ip param", func() error {
+			_, err := edgeproxy.New("edge://163.181.78.165?host=proxy.test&ip=163.181.78.166")
+			return err
+		}},
+		{"spec comma-separated ip param", func() error {
+			_, err := edgeproxy.New("edge://proxy.test?ip=163.181.78.165,163.181.78.166")
+			return err
+		}},
 		{"spec empty host param", func() error { _, err := edgeproxy.New("edge://proxy.test?host="); return err }},
 		{"spec empty prefix param", func() error { _, err := edgeproxy.New("edge://proxy.test?prefix="); return err }},
 		{"spec empty scheme param", func() error { _, err := edgeproxy.New("edge://proxy.test?scheme="); return err }},
 		{"spec empty ip param", func() error { _, err := edgeproxy.New("edge://proxy.test?ip="); return err }},
-		{"spec empty ip item", func() error { _, err := edgeproxy.New("edge://proxy.test?ip=1.2.3.4,,"); return err }},
 		{"spec invalid query escape", func() error { _, err := edgeproxy.New("edge://proxy.test?host=%zz"); return err }},
 		{"spec fragment", func() error { _, err := edgeproxy.New("edge://proxy.test#frag"); return err }},
 		{"spec host with scheme", func() error { _, err := edgeproxy.New("edge://127.0.0.1?host=http://proxy.test"); return err }},
@@ -868,6 +842,49 @@ func TestValidation(t *testing.T) {
 			_, err := edgeproxy.New("edge://163.181.78.165:8443?host=proxy.test", edgeproxy.WithPort(9090))
 			return err
 		}},
+		{"port conflict with ip param port", func() error {
+			_, err := edgeproxy.New("edge://proxy.test?ip=163.181.78.165:8443", edgeproxy.WithPort(9090))
+			return err
+		}},
+		{"WithIP port conflict with WithPort", func() error {
+			_, err := edgeproxy.New("edge://proxy.test?scheme=http",
+				edgeproxy.WithIP("163.181.78.165:8443"),
+				edgeproxy.WithPort(9090),
+			)
+			return err
+		}},
+		{"WithPort conflict with WithIP port", func() error {
+			_, err := edgeproxy.New("edge://proxy.test?scheme=http",
+				edgeproxy.WithPort(9090),
+				edgeproxy.WithIP("163.181.78.165:8443"),
+			)
+			return err
+		}},
+		{"WithIP duplicate option", func() error {
+			_, err := edgeproxy.New("edge://proxy.test?scheme=http",
+				edgeproxy.WithIP("163.181.78.165"),
+				edgeproxy.WithIP("163.181.78.166"),
+			)
+			return err
+		}},
+		{"WithIP when spec has ip", func() error {
+			_, err := edgeproxy.New("edge://proxy.test?ip=163.181.78.165",
+				edgeproxy.WithIP("163.181.78.166"),
+			)
+			return err
+		}},
+		{"WithIP when spec authority is endpoint", func() error {
+			_, err := edgeproxy.New("edge://163.181.78.165?host=proxy.test",
+				edgeproxy.WithIP("163.181.78.166"),
+			)
+			return err
+		}},
+		{"WithIP comma-separated", func() error {
+			_, err := edgeproxy.New("edge://proxy.test?scheme=http",
+				edgeproxy.WithIP("163.181.78.165,163.181.78.166"),
+			)
+			return err
+		}},
 		{"port too large", func() error {
 			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithPort(70000))
 			return err
@@ -881,19 +898,19 @@ func TestValidation(t *testing.T) {
 			return err
 		}},
 		{"bad ip port", func() error {
-			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIPs("1.2.3.4:99999"))
+			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIP("1.2.3.4:99999"))
 			return err
 		}},
 		{"bad ip text", func() error {
-			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIPs("1.2.3.4:abc"))
+			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIP("1.2.3.4:abc"))
 			return err
 		}},
 		{"empty ip", func() error {
-			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIPs(" "))
+			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIP(" "))
 			return err
 		}},
 		{"ip with scheme", func() error {
-			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIPs("http://1.2.3.4"))
+			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIP("http://1.2.3.4"))
 			return err
 		}},
 		{"empty prefix", func() error {
@@ -939,15 +956,23 @@ func TestValidation(t *testing.T) {
 			return err
 		}},
 		{"ipv4", func() error {
-			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIPs("163.181.78.165"))
+			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIP("163.181.78.165"))
 			return err
 		}},
 		{"ipv4 with port", func() error {
-			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIPs("163.181.78.165:8080"))
+			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIP("163.181.78.165:8080"))
 			return err
 		}},
 		{"ipv6", func() error {
-			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIPs("2001:db8::1", "[2001:db8::1]:443"))
+			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIP("[2001:db8::1]:443"))
+			return err
+		}},
+		{"ipv6 bare", func() error {
+			_, err := edgeproxy.New("edge://proxy.test?scheme=http", edgeproxy.WithIP("2001:db8::1"))
+			return err
+		}},
+		{"with ip option", func() error {
+			_, err := edgeproxy.New("edge://proxy.esa.proce.top?scheme=http", edgeproxy.WithIP("163.181.78.165"))
 			return err
 		}},
 		{"ipv6 host", func() error { _, err := edgeproxy.New("edge://[2001:db8::1]:8080"); return err }},
@@ -960,8 +985,8 @@ func TestValidation(t *testing.T) {
 			return err
 		}},
 		{"edge spec", func() error { _, err := edgeproxy.New("edge://proxy.esa.proce.top"); return err }},
-		{"edge spec with ips", func() error {
-			_, err := edgeproxy.New("edge://proxy.esa.proce.top?ip=163.181.78.165,163.181.78.166")
+		{"edge spec with single ip", func() error {
+			_, err := edgeproxy.New("edge://proxy.esa.proce.top?ip=163.181.78.165")
 			return err
 		}},
 		{"edge spec ip with host", func() error {
