@@ -5,6 +5,7 @@ Go 客户端库，把普通 HTTP(S) 请求通过边缘函数的 `/any/<目标URL
 - 模块：`github.com/xywf221/edge-proxy`
 - 包名：`edgeproxy`
 - 无第三方依赖，仅用 Go 标准库
+- 面向 LLM/代码助手的精简参考：`llms.txt`
 
 ## 快速开始
 
